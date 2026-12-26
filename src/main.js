@@ -3,16 +3,24 @@ import './styles.css';
 const STORAGE_URL_KEY = 'mm_mobile_server_url_v1';
 const STORAGE_TOKEN_KEY = 'mm_mobile_token_v1';
 const STORAGE_DEV_ID = 'mm_mobile_device_id_v1';
+const STORAGE_CACHE_MASTERS = 'mm_mobile_cache_masters_v1';
+const STORAGE_CACHE_DASH = 'mm_mobile_cache_dash_v1';
 
 const appEl = document.getElementById('app');
 
 let serverUrl = (localStorage.getItem(STORAGE_URL_KEY) || '').replace(/\/+$/, '');
-let authToken = sessionStorage.getItem(STORAGE_TOKEN_KEY) || '';
+let authToken = sessionStorage.getItem(STORAGE_TOKEN_KEY) || localStorage.getItem(STORAGE_TOKEN_KEY) || '';
 let dashboard = null;
 let masters = [];
 let activeTab = 'machines';
 let sse = null;
 let modalMachineId = null;
+let isOfflineMode = false;
+
+try {
+  masters = JSON.parse(localStorage.getItem(STORAGE_CACHE_MASTERS) || '[]');
+  dashboard = JSON.parse(localStorage.getItem(STORAGE_CACHE_DASH) || 'null');
+} catch {}
 
 function getDeviceId() {
   let id = localStorage.getItem(STORAGE_DEV_ID);
@@ -142,14 +150,19 @@ function connectSse() {
 async function loadMasters() {
   const data = await api('/api/auth/masters');
   masters = data.masters || [];
+  localStorage.setItem(STORAGE_CACHE_MASTERS, JSON.stringify(masters));
 }
 
 async function loadDashboard(silent = false) {
   try {
     dashboard = await api('/api/dashboard');
+    isOfflineMode = false;
+    localStorage.setItem(STORAGE_CACHE_DASH, JSON.stringify(dashboard));
     render();
   } catch (err) {
-    if (!silent) toast(err.message);
+    isOfflineMode = true;
+    render();
+    if (!silent) toast('Modo Offline: exibindo últimos dados salvos.');
   }
 }
 
@@ -174,7 +187,20 @@ setInterval(() => {
   });
 }, 1000);
 
+function decodeMmCode(raw) {
+  const clean = String(raw || '').trim().toUpperCase();
+  const m = clean.match(/^(?:MM-)?([0-9A-Z]{4})-?([0-9A-Z]{3})(?::(\d{1,5}))?$/);
+  if (!m) return '';
+  const num = parseInt(m[1] + m[2], 36);
+  if (!Number.isFinite(num) || num < 0 || num > 0xffffffff) return '';
+  const ip = [(num >>> 24) & 255, (num >>> 16) & 255, (num >>> 8) & 255, num & 255].join('.');
+  const port = m[3] || '3840';
+  return `http://${ip}:${port}`;
+}
+
 function normalizeServerUrl(raw) {
+  const decoded = decodeMmCode(raw);
+  if (decoded) return decoded;
   let u = String(raw || '').trim().replace(/\/+$/, '');
   if (!u) return '';
   if (!/^https?:\/\//i.test(u)) u = `http://${u}`;
@@ -194,12 +220,12 @@ function renderConnectScreen() {
         <img src="./icons/icon-192.png" alt="M&M" style="width:72px; height:72px; border-radius:16px; margin-bottom:10px;" />
         <h2 style="margin:0 0 6px;">M&amp;M Mobile</h2>
         <p style="margin:0 0 16px; color:var(--muted); font-size:14px;">
-          Conecte diretamente ao MetalMaker do PC da Liderança na mesma rede Wi-Fi.
+          Digite o <b>Código</b> exibido no topo do MetalMaker do PC (funciona 100% offline na rede da fábrica).
         </p>
 
         <form id="conn-form" style="display:flex; flex-direction:column; gap:10px; text-align:left;">
-          <label style="font-size:12px; color:var(--muted); font-weight:700;">ENDEREÇO DO M&amp;M NO PC</label>
-          <input id="inp-url" class="input" type="text" inputmode="url" value="${esc(serverUrl)}" placeholder="Ex: 192.168.1.50 ou http://IP-DO-PC:3840" required />
+          <label style="font-size:12px; color:var(--muted); font-weight:700;">CÓDIGO DA CENTRAL M&amp;M (OU IP)</label>
+          <input id="inp-url" class="input" type="text" value="${esc(serverUrl)}" placeholder="Ex: MM-1HFL-J2B" required style="text-transform:uppercase; font-family:ui-monospace,Consolas,monospace; font-weight:800;" />
           <button type="submit" class="btn btn--primary">Conectar ao PC</button>
           <button type="button" class="btn" id="btn-scan">Buscar Automático na Rede</button>
           <div id="scan-status" style="font-size:12px; color:var(--muted); text-align:center; min-height:16px;"></div>
@@ -275,6 +301,7 @@ function renderLoginScreen() {
       const res = await api('/api/auth/verify', { method: 'POST', body: JSON.stringify({ profileId, pin }) });
       authToken = res.token;
       sessionStorage.setItem(STORAGE_TOKEN_KEY, authToken);
+      localStorage.setItem(STORAGE_TOKEN_KEY, authToken);
       connectSse();
       await loadDashboard();
       toast(`Bem-vindo, ${res.profile.displayName}!`);
@@ -426,8 +453,8 @@ function render() {
         <div class="brand">
           <img src="./icons/icon-192.png" alt="M&M" />
           <div>
-            <div class="brand-t">M&amp;M MOBILE</div>
-            <div class="brand-s">Conectado em ${esc(serverUrl)}</div>
+            <div class="brand-t">M&amp;M MOBILE ${isOfflineMode ? '<span class="pill pill--warn">OFFLINE CACHE</span>' : ''}</div>
+            <div class="brand-s">${esc(serverUrl)}</div>
           </div>
         </div>
         <button class="btn btn--sm" id="btn-logout">Sair</button>
@@ -446,6 +473,7 @@ function render() {
   document.getElementById('btn-logout').addEventListener('click', () => {
     authToken = '';
     sessionStorage.removeItem(STORAGE_TOKEN_KEY);
+    localStorage.removeItem(STORAGE_TOKEN_KEY);
     if (sse) sse.close();
     render();
   });
