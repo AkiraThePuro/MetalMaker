@@ -143,6 +143,19 @@ setInterval(() => {
   });
 }, 1000);
 
+function normalizeServerUrl(raw) {
+  let u = String(raw || '').trim().replace(/\/+$/, '');
+  if (!u) return '';
+  if (!/^https?:\/\//i.test(u)) u = `http://${u}`;
+  try {
+    const parsed = new URL(u);
+    if (!parsed.port) parsed.port = '3840';
+    return parsed.origin;
+  } catch {
+    return u;
+  }
+}
+
 function renderConnectScreen() {
   appEl.innerHTML = `
     <div class="shell">
@@ -155,7 +168,7 @@ function renderConnectScreen() {
 
         <form id="conn-form" style="display:flex; flex-direction:column; gap:10px; text-align:left;">
           <label style="font-size:12px; color:var(--muted); font-weight:700;">ENDEREÇO DO M&amp;M NO PC</label>
-          <input id="inp-url" class="input" type="url" value="${esc(serverUrl || 'http://192.168.0.107:3840')}" placeholder="http://192.168.0.107:3840" required />
+          <input id="inp-url" class="input" type="text" inputmode="url" value="${esc(serverUrl || 'http://192.168.0.107:3840')}" placeholder="192.168.0.107 ou http://192.168.0.107:3840" required />
           <button type="submit" class="btn btn--primary">Conectar ao PC</button>
           <button type="button" class="btn" id="btn-scan">Buscar Automático na Rede</button>
         </form>
@@ -165,14 +178,14 @@ function renderConnectScreen() {
 
   document.getElementById('conn-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    serverUrl = document.getElementById('inp-url').value.trim().replace(/\/+$/, '');
+    serverUrl = normalizeServerUrl(document.getElementById('inp-url').value);
     try {
       await loadMasters();
       localStorage.setItem(STORAGE_URL_KEY, serverUrl);
       toast('Conectado ao M&M do PC!');
       render();
-    } catch {
-      toast('Não foi possível acessar o M&M nesse IP.');
+    } catch (err) {
+      toast(`Sem conexão em ${serverUrl} (${err?.message || 'verifique Firewall/Wi-Fi'})`);
     }
   });
 
