@@ -1,0 +1,12 @@
+{
+  "appId": "com.perto.mmmobile",
+  "appName": "M&M Mobile",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "http",
+    "cleartext": true
+  },
+  "android": {
+    "allowMixedContent": true
+  }
+}
