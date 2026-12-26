@@ -72,27 +72,58 @@ async function api(path, options = {}) {
   return data;
 }
 
-async function autoDiscoverServer() {
-  const candidates = [];
-  if (serverUrl) candidates.push(serverUrl);
-  if (window.location.hostname && window.location.hostname !== 'localhost') {
-    candidates.push(`http://${window.location.hostname}:3840`);
+async function probeHealth(url, timeoutMs = 450) {
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), timeoutMs);
+    const r = await fetch(`${url}/api/health`, { signal: ctrl.signal });
+    clearTimeout(t);
+    const j = await r.json().catch(() => ({}));
+    return j?.ok && j?.app === 'MetalMaker-MM' ? url : null;
+  } catch {
+    return null;
   }
-  candidates.push('http://localhost:3840', 'http://192.168.0.107:3840', 'http://192.168.1.100:3840');
+}
 
-  for (const url of [...new Set(candidates)]) {
-    try {
-      const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), 1400);
-      const r = await fetch(`${url}/api/health`, { signal: ctrl.signal });
-      clearTimeout(t);
-      const j = await r.json();
-      if (j?.ok && j?.app === 'MetalMaker-MM') {
-        serverUrl = url;
+async function autoDiscoverServer(onProgress, deepScan = true) {
+  const quick = [];
+  if (serverUrl) quick.push(serverUrl);
+  if (window.location.hostname && window.location.hostname !== 'localhost') {
+    quick.push(`http://${window.location.hostname}:3840`);
+  }
+  quick.push('http://localhost:3840', 'http://127.0.0.1:3840');
+
+  for (const url of [...new Set(quick)]) {
+    const hit = await probeHealth(url, 900);
+    if (hit) {
+      serverUrl = hit;
+      localStorage.setItem(STORAGE_URL_KEY, serverUrl);
+      return true;
+    }
+  }
+  if (!deepScan) return false;
+
+  // Varredura universal em qualquer rede Wi-Fi/Ethernet (192.168.0.x, 192.168.1.x, 192.168.15.x, 10.0.0.x)
+  const prefixes = new Set(['192.168.0', '192.168.1', '192.168.15', '10.0.0', '10.0.1']);
+  try {
+    const m = serverUrl.match(/https?:\/\/(\d+\.\d+\.\d+)\.\d+/);
+    if (m) prefixes.add(m[1]);
+  } catch {}
+
+  for (const prefix of prefixes) {
+    if (onProgress) onProgress(`Procurando M&M em ${prefix}.1–254...`);
+    const ips = [];
+    for (let i = 1; i <= 254; i += 1) ips.push(`http://${prefix}.${i}:3840`);
+    for (let i = 0; i < ips.length; i += 32) {
+      const batch = ips.slice(i, i + 32);
+      const results = await Promise.all(batch.map((u) => probeHealth(u, 420)));
+      const found = results.find(Boolean);
+      if (found) {
+        serverUrl = found;
         localStorage.setItem(STORAGE_URL_KEY, serverUrl);
         return true;
       }
-    } catch {}
+    }
   }
   return false;
 }
@@ -168,9 +199,10 @@ function renderConnectScreen() {
 
         <form id="conn-form" style="display:flex; flex-direction:column; gap:10px; text-align:left;">
           <label style="font-size:12px; color:var(--muted); font-weight:700;">ENDEREÇO DO M&amp;M NO PC</label>
-          <input id="inp-url" class="input" type="text" inputmode="url" value="${esc(serverUrl || 'http://192.168.0.107:3840')}" placeholder="192.168.0.107 ou http://192.168.0.107:3840" required />
+          <input id="inp-url" class="input" type="text" inputmode="url" value="${esc(serverUrl)}" placeholder="Ex: 192.168.1.50 ou http://IP-DO-PC:3840" required />
           <button type="submit" class="btn btn--primary">Conectar ao PC</button>
           <button type="button" class="btn" id="btn-scan">Buscar Automático na Rede</button>
+          <div id="scan-status" style="font-size:12px; color:var(--muted); text-align:center; min-height:16px;"></div>
         </form>
       </div>
     </div>
@@ -190,14 +222,17 @@ function renderConnectScreen() {
   });
 
   document.getElementById('btn-scan').addEventListener('click', async () => {
-    toast('Procurando M&M na rede...');
-    const ok = await autoDiscoverServer();
+    const stEl = document.getElementById('scan-status');
+    const ok = await autoDiscoverServer((msg) => {
+      if (stEl) stEl.textContent = msg;
+    }, true);
     if (ok) {
       await loadMasters();
       toast(`Encontrado: ${serverUrl}`);
       render();
     } else {
-      toast('M&M não encontrado automaticamente. Digite o IP do PC.');
+      if (stEl) stEl.textContent = 'Não encontrado automaticamente. Digite o IP exibido no M&M do PC.';
+      toast('M&M não encontrado na varredura.');
     }
   });
 }
@@ -483,7 +518,7 @@ function render() {
 }
 
 (async function boot() {
-  await autoDiscoverServer();
+  await autoDiscoverServer(null, false);
   if (serverUrl) {
     try { await loadMasters(); } catch {}
   }
