@@ -19,6 +19,7 @@ html, body {
   margin: 0;
   padding: 0;
   min-height: 100%;
+  overflow-x: hidden;
   background: radial-gradient(circle at 80% 0%, rgba(56, 189, 248, 0.08), transparent 42%), var(--bg);
   color: var(--text);
   font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
@@ -28,7 +29,7 @@ html, body {
 .shell {
   max-width: 720px;
   margin: 0 auto;
-  padding: calc(12px + env(safe-area-inset-top)) 14px calc(94px + env(safe-area-inset-bottom));
+  padding: calc(12px + env(safe-area-inset-top)) calc(14px + env(safe-area-inset-right)) calc(94px + env(safe-area-inset-bottom)) calc(14px + env(safe-area-inset-left));
 }
 
 .topbar {
@@ -44,10 +45,11 @@ html, body {
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.4);
 }
 
-.brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.brand img { width: 36px; height: 36px; border-radius: 10px; border: 1px solid var(--border-strong); }
+.brand { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+.brand > div { min-width: 0; flex: 1; }
+.brand img { width: 36px; height: 36px; border-radius: 10px; border: 1px solid var(--border-strong); flex-shrink: 0; }
 .brand-t { font-weight: 800; font-size: 15px; letter-spacing: 0.04em; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.brand-s { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 190px; }
+.brand-s { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 
 .kpi-strip {
   display: grid;
@@ -151,9 +153,9 @@ html, body {
   font-family: inherit;
   font-size: 16px;
 }
-.input:focus, .select:focus, .textarea:focus {
-  outline: none;
-  border-color: #94a3b8;
+.input:focus-visible, .select:focus-visible, .textarea:focus-visible, .btn:focus-visible, .bnav__btn:focus-visible {
+  outline: 2px solid #94a3b8;
+  outline-offset: 2px;
 }
 
 .bnav {
@@ -195,7 +197,7 @@ html, body {
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  padding: 12px;
+  padding: 12px 12px calc(12px + env(safe-area-inset-bottom));
 }
 @media (min-width: 560px) {
   .modal-bg { align-items: center; }
@@ -203,6 +205,8 @@ html, body {
 .modal {
   width: 100%;
   max-width: 460px;
+  max-height: 88dvh;
+  overflow-y: auto;
   background: var(--surface);
   border: 1px solid var(--border-strong);
   border-radius: 20px;

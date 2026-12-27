@@ -17,8 +17,16 @@ let dashboard = null;
 let masters = [];
 let activeTab = 'machines';
 let sse = null;
+let sseReconnectTimer = null;
 let modalMachineId = null;
 let isOfflineMode = false;
+let isScanningNetwork = false;
+
+if ('serviceWorker' in navigator && !window.Capacitor) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  });
+}
 
 try {
   masters = JSON.parse(localStorage.getItem(STORAGE_CACHE_MASTERS) || '[]');
@@ -62,8 +70,14 @@ function formatHms(ms) {
 
 function computeMachineActiveMs(m) {
   const st = m?.liveState;
-  if (!st?.activeSessionStartedAt) return 0;
-  return Math.max(0, Date.now() - new Date(st.activeSessionStartedAt).getTime());
+  let total = Math.max(0, Number(st?.accumulatedActiveMs) || 0);
+  if (st?.activeSessionStartedAt) {
+    const startMs = Date.parse(st.activeSessionStartedAt);
+    if (Number.isFinite(startMs) && Date.now() > startMs) {
+      total += Date.now() - startMs;
+    }
+  }
+  return total;
 }
 
 function navSvg(name) {
@@ -171,6 +185,7 @@ async function autoDiscoverServer(onProgress, deepScan = true) {
 
 function connectSse() {
   if (sse) sse.close();
+  clearTimeout(sseReconnectTimer);
   if (!serverUrl || !authToken) return;
   const devId = encodeURIComponent(getDeviceId());
   const devName = encodeURIComponent(/Android/i.test(navigator.userAgent) ? 'M&M Mobile (Android)' : 'M&M Mobile');
@@ -185,7 +200,24 @@ function connectSse() {
     } catch {}
     if (authToken) loadDashboard(true).catch(() => {});
   };
+  sse.onerror = () => {
+    if (sse) {
+      sse.close();
+      sse = null;
+    }
+    if (authToken && serverUrl) {
+      clearTimeout(sseReconnectTimer);
+      sseReconnectTimer = setTimeout(connectSse, 4000);
+    }
+  };
 }
+
+window.addEventListener('pagehide', () => {
+  if (sse) {
+    sse.close();
+    sse = null;
+  }
+});
 
 async function loadMasters() {
   const data = await api('/api/auth/masters');
@@ -203,6 +235,7 @@ async function loadDashboard(silent = false) {
       render();
     }
   } catch {
+    if (!authToken) return;
     isOfflineMode = true;
     if (!silent) {
       render();
@@ -294,17 +327,26 @@ function renderConnectScreen() {
   });
 
   document.getElementById('btn-scan').addEventListener('click', async () => {
+    if (isScanningNetwork) return;
+    isScanningNetwork = true;
     const stEl = document.getElementById('scan-status');
-    const ok = await autoDiscoverServer((msg) => {
-      if (stEl) stEl.textContent = msg;
-    }, true);
-    if (ok) {
-      await loadMasters();
-      toast(`Encontrado: ${serverUrl}`);
-      render();
-    } else {
-      if (stEl) stEl.textContent = 'Não encontrado automaticamente. Digite o Código exibido no M&M do PC.';
-      toast('M&M não encontrado na varredura.');
+    try {
+      const ok = await autoDiscoverServer((msg) => {
+        if (stEl) stEl.textContent = msg;
+      }, true);
+      if (ok) {
+        await loadMasters();
+        toast(`Encontrado: ${serverUrl}`);
+        render();
+      } else {
+        if (stEl) stEl.textContent = 'Não encontrado automaticamente. Digite o Código exibido no M&M do PC.';
+        toast('M&M não encontrado na varredura.');
+      }
+    } catch (err) {
+      if (stEl) stEl.textContent = err?.message || 'Erro na busca.';
+      toast('Falha ao conectar no M&M encontrado.');
+    } finally {
+      isScanningNetwork = false;
     }
   });
 }
@@ -434,7 +476,7 @@ function render() {
   const machines = Object.values(dashboard.machines || {});
   const devices = dashboard.devices || [];
   const profiles = dashboard.profiles || [];
-  const audit = (dashboard.audit || []).slice(0, 40);
+  const audit = (dashboard.unifiedAudit || dashboard.audit || []).slice(0, 40);
   const onlineMachines = machines.filter((m) => m.liveState?.tabletOnline).length;
   const totalParts = machines.reduce((acc, m) => acc + (Number(m.liveState?.cncPartCount) || 0), 0);
 
@@ -456,7 +498,7 @@ function render() {
         const online = Boolean(st.tabletOnline);
         const cls = m.brand === 'Doosan' ? 'card--doosan' : 'card--haas';
         const occ = Number(st.occupiedTurrets) || 0;
-        const tot = Number(st.totalTurrets || m.totalTurrets) || 1;
+        const tot = Number(st.totalTurrets || m.totalTurrets || m.defaultTurrets) || 1;
         const occPct = Math.min(100, Math.round((occ / tot) * 100));
         return `
           <article class="card ${cls}">
@@ -546,11 +588,11 @@ function render() {
       `).join('')}
     `;
   } else if (activeTab === 'audit') {
-    bodyHtml = audit.map((a) => `
+    bodyHtml = audit.length === 0 ? '<div class="card" style="color:var(--muted);text-align:center;">Nenhum evento registrado ainda.</div>' : audit.map((a) => `
       <div class="card" style="padding:10px 12px;">
         <div class="row" style="font-size:12px; margin-bottom:4px;">
           <b>${esc(a.action)}</b>
-          <span style="color:var(--muted);">${new Date(a.at).toLocaleTimeString('pt-BR')}</span>
+          <span style="color:var(--muted);">${new Date(a.timestamp || a.at || Date.now()).toLocaleTimeString('pt-BR')}</span>
         </div>
         <div style="font-size:12px; color:var(--muted);">${esc(a.target)} — ${esc(a.details || '')}</div>
       </div>
@@ -597,43 +639,61 @@ function render() {
 
   document.querySelectorAll('[data-m30]').forEach((b) => {
     b.addEventListener('click', async () => {
-      await api('/api/cnc/telemetry', { method: 'POST', body: JSON.stringify({ machineId: b.dataset.m30, deltaParts: 1 }) });
-      toast('+1 peça M30 registrada!');
-      loadDashboard(true);
+      try {
+        await api('/api/cnc/telemetry', { method: 'POST', body: JSON.stringify({ machineId: b.dataset.m30, deltaParts: 1 }) });
+        toast('+1 peça M30 registrada!');
+        loadDashboard(true);
+      } catch (err) {
+        toast(err.message || 'Erro ao registrar M30.');
+      }
     });
   });
 
   document.getElementById('btn-ref-dev')?.addEventListener('click', () => loadDashboard());
   document.querySelectorAll('[data-dev-kick]').forEach((b) => {
     b.addEventListener('click', async () => {
-      await api(`/api/devices/${encodeURIComponent(b.dataset.devKick)}/disconnect`, { method: 'POST' });
-      toast(`${b.dataset.devName} desconectado!`);
-      loadDashboard(true);
+      try {
+        await api(`/api/devices/${encodeURIComponent(b.dataset.devKick)}/disconnect`, { method: 'POST' });
+        toast(`${b.dataset.devName} desconectado!`);
+        loadDashboard(true);
+      } catch (err) {
+        toast(err.message || 'Erro ao desconectar.');
+      }
     });
   });
 
   document.getElementById('prof-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
-    await api('/api/profiles', {
-      method: 'POST',
-      body: JSON.stringify({
-        name: fd.get('name'),
-        role: fd.get('role') || 'Equipe Técnica',
-        pin: fd.get('pin'),
-        machines: ['doosan', 'haas-1', 'haas-2', 'haas-3'],
-        permissions: {},
-      }),
-    });
-    toast('Perfil criado no PC e enviado aos tablets!');
-    loadDashboard(true);
+    try {
+      await api('/api/profiles', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: fd.get('name'),
+          role: fd.get('role') || 'Equipe Técnica',
+          pin: fd.get('pin'),
+          machines: ['doosan', 'haas-1', 'haas-2', 'haas-3'],
+          permissions: {},
+        }),
+      });
+      e.target.reset();
+      if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+      toast('Perfil criado no PC e enviado aos tablets!');
+      await loadDashboard(false);
+    } catch (err) {
+      toast(err.message || 'Erro ao criar perfil.');
+    }
   });
 
   document.querySelectorAll('[data-del-prof]').forEach((b) => {
     b.addEventListener('click', async () => {
-      await api(`/api/profiles/${encodeURIComponent(b.dataset.delProf)}`, { method: 'DELETE' });
-      toast('Perfil removido!');
-      loadDashboard(true);
+      try {
+        await api(`/api/profiles/${encodeURIComponent(b.dataset.delProf)}`, { method: 'DELETE' });
+        toast('Perfil removido!');
+        loadDashboard(true);
+      } catch (err) {
+        toast(err.message || 'Erro ao remover perfil.');
+      }
     });
   });
 }
