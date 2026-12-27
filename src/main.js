@@ -478,7 +478,6 @@ function render() {
   const profiles = dashboard.profiles || [];
   const audit = (dashboard.unifiedAudit || dashboard.audit || []).slice(0, 40);
   const onlineMachines = machines.filter((m) => m.liveState?.tabletOnline).length;
-  const totalParts = machines.reduce((acc, m) => acc + (Number(m.liveState?.cncPartCount) || 0), 0);
 
   let bodyHtml = '';
   if (activeTab === 'machines') {
@@ -489,8 +488,8 @@ function render() {
           <div class="kpi-val">${onlineMachines} <span style="font-size:13px;color:var(--muted);">/ ${machines.length}</span></div>
         </div>
         <div class="kpi-box">
-          <div class="kpi-lbl">Peças CNC (M30)</div>
-          <div class="kpi-val">${totalParts}</div>
+          <div class="kpi-lbl">Dispositivos Conectados</div>
+          <div class="kpi-val">${devices.filter((d) => d.online).length}</div>
         </div>
       </div>
       ${machines.map((m) => {
@@ -525,14 +524,10 @@ function render() {
 
             <div style="font-size:13px; color:var(--muted); margin-bottom:10px;">
               Operador: <b style="color:#fff;">${esc(st.operator?.name || 'Nenhum')}</b> •
-              Ocupação: <b style="color:#fff;">${occ}/${tot}</b> •
-              Peças: <b style="color:#fff;">${st.cncPartCount || 0}</b>
+              Ocupação: <b style="color:#fff;">${occ}/${tot}</b>
             </div>
 
-            <div class="grid-2">
-              <button class="btn btn--primary btn--sm" data-popup="${esc(m.id)}">Enviar Pop-up</button>
-              <button class="btn btn--sm" data-m30="${esc(m.id)}">+1 M30</button>
-            </div>
+            <button class="btn btn--primary btn--sm" style="width:100%;" data-popup="${esc(m.id)}">Enviar Pop-up</button>
           </article>
         `;
       }).join('')}
@@ -635,18 +630,6 @@ function render() {
 
   document.querySelectorAll('[data-popup]').forEach((b) => {
     b.addEventListener('click', () => openPopupModal(b.dataset.popup));
-  });
-
-  document.querySelectorAll('[data-m30]').forEach((b) => {
-    b.addEventListener('click', async () => {
-      try {
-        await api('/api/cnc/telemetry', { method: 'POST', body: JSON.stringify({ machineId: b.dataset.m30, deltaParts: 1 }) });
-        toast('+1 peça M30 registrada!');
-        loadDashboard(true);
-      } catch (err) {
-        toast(err.message || 'Erro ao registrar M30.');
-      }
-    });
   });
 
   document.getElementById('btn-ref-dev')?.addEventListener('click', () => loadDashboard());
