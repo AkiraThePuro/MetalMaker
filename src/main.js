@@ -412,7 +412,7 @@ function openPopupModal(machineId) {
     <div class="modal-bg" id="modal-bg">
       <div class="modal">
         <div class="row" style="margin-bottom:12px;">
-          <strong style="font-size:17px;">Enviar Pop-up para ${esc(m.name)}</strong>
+          <strong style="font-size:17px;">Enviar Mensagem para ${esc(m.name)}</strong>
           <button type="button" class="btn btn--sm" id="btn-close-modal">Fechar</button>
         </div>
         <form id="modal-form" style="display:flex; flex-direction:column; gap:10px;">
@@ -422,7 +422,7 @@ function openPopupModal(machineId) {
           </select>
           <input name="title" class="input" type="text" placeholder="Título do aviso..." required />
           <textarea name="body" class="textarea" rows="3" placeholder="Mensagem que saltará na tela da máquina..." required></textarea>
-          <button type="submit" class="btn btn--primary">Disparar Pop-up Agora</button>
+          <button type="submit" class="btn btn--primary">Enviar Mensagem Agora</button>
         </form>
       </div>
     </div>
@@ -455,10 +455,10 @@ function openPopupModal(machineId) {
       });
       modalMachineId = null;
       modalRoot.innerHTML = '';
-      toast('Pop-up disparado ao vivo!');
+      toast('Mensagem enviada ao vivo!');
       loadDashboard(true);
     } catch (err) {
-      toast(err.message || 'Erro ao enviar pop-up.');
+      toast(err.message || 'Erro ao enviar mensagem.');
     }
   });
 }
@@ -527,7 +527,7 @@ function render() {
               Ocupação: <b style="color:#fff;">${occ}/${tot}</b>
             </div>
 
-            <button class="btn btn--primary btn--sm" style="width:100%;" data-popup="${esc(m.id)}">Enviar Pop-up</button>
+            <button class="btn btn--primary btn--sm" style="width:100%;" data-popup="${esc(m.id)}">Enviar Mensagem</button>
           </article>
         `;
       }).join('')}
