@@ -7,6 +7,9 @@ const STORAGE_CACHE_MASTERS = 'mm_mobile_cache_masters_v1';
 const STORAGE_CACHE_DASH = 'mm_mobile_cache_dash_v1';
 
 const appEl = document.getElementById('app');
+appEl.innerHTML = `<div id="view-root"></div><div id="modal-root"></div>`;
+const viewRoot = document.getElementById('view-root');
+const modalRoot = document.getElementById('modal-root');
 
 let serverUrl = (localStorage.getItem(STORAGE_URL_KEY) || '').replace(/\/+$/, '');
 let authToken = sessionStorage.getItem(STORAGE_TOKEN_KEY) || localStorage.getItem(STORAGE_TOKEN_KEY) || '';
@@ -35,6 +38,11 @@ function esc(v) {
   return String(v ?? '').replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
 }
 
+function isUserTyping() {
+  const tag = document.activeElement?.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
 function toast(msg) {
   document.querySelector('.toast')?.remove();
   const el = document.createElement('div');
@@ -58,8 +66,37 @@ function computeMachineActiveMs(m) {
   return Math.max(0, Date.now() - new Date(st.activeSessionStartedAt).getTime());
 }
 
+function navSvg(name) {
+  const map = {
+    machines: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>',
+    devices: '<rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/>',
+    profiles: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/>',
+    audit: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
+  };
+  return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${map[name] || ''}</svg>`;
+}
+
+function machineSvg(brand) {
+  const accent = brand === 'Doosan' ? '#f97316' : '#dc2626';
+  return `<svg width="42" height="32" viewBox="0 0 76 58" fill="none"><rect x="4" y="48" width="68" height="6" rx="2" fill="#1e2430" stroke="#64748b" stroke-width="1.4"/><rect x="6" y="7" width="48" height="41" rx="3" fill="#232936" stroke="#94a3b8" stroke-width="1.5"/><rect x="6" y="7" width="48" height="6" rx="2" fill="${accent}"/><rect x="12" y="17" width="36" height="22" rx="2" fill="#0d131d" stroke="#475569" stroke-width="1.2"/><rect x="57" y="11" width="13" height="34" rx="2" fill="#181c24" stroke="#64748b" stroke-width="1.3"/><rect x="59" y="14" width="9" height="8" rx="1" fill="${accent}"/></svg>`;
+}
+
+function forceLogoutLocal(msg) {
+  authToken = '';
+  modalMachineId = null;
+  modalRoot.innerHTML = '';
+  sessionStorage.removeItem(STORAGE_TOKEN_KEY);
+  localStorage.removeItem(STORAGE_TOKEN_KEY);
+  if (sse) {
+    sse.close();
+    sse = null;
+  }
+  if (msg) toast(msg);
+  render();
+}
+
 async function api(path, options = {}) {
-  if (!serverUrl) throw new Error('Informe o endereço do M&M Desktop.');
+  if (!serverUrl) throw new Error('Informe o código do M&M.');
   const headers = {
     'Content-Type': 'application/json',
     'X-MM-Device-Id': getDeviceId(),
@@ -71,10 +108,8 @@ async function api(path, options = {}) {
   const res = await fetch(`${serverUrl}${path}`, { ...options, headers });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && path !== '/api/auth/verify') {
-    authToken = '';
-    sessionStorage.removeItem(STORAGE_TOKEN_KEY);
-    render();
-    throw new Error(data.error || 'Sessão expirada.');
+    forceLogoutLocal(data.error || 'Sessão encerrada.');
+    throw new Error(data.error || 'Sessão encerrada.');
   }
   if (!res.ok) throw new Error(data.error || `Erro HTTP ${res.status}`);
   return data;
@@ -111,7 +146,6 @@ async function autoDiscoverServer(onProgress, deepScan = true) {
   }
   if (!deepScan) return false;
 
-  // Varredura universal em qualquer rede Wi-Fi/Ethernet (192.168.0.x, 192.168.1.x, 192.168.15.x, 10.0.0.x)
   const prefixes = new Set(['192.168.0', '192.168.1', '192.168.15', '10.0.0', '10.0.1']);
   try {
     const m = serverUrl.match(/https?:\/\/(\d+\.\d+\.\d+)\.\d+/);
@@ -123,8 +157,7 @@ async function autoDiscoverServer(onProgress, deepScan = true) {
     const ips = [];
     for (let i = 1; i <= 254; i += 1) ips.push(`http://${prefix}.${i}:3840`);
     for (let i = 0; i < ips.length; i += 32) {
-      const batch = ips.slice(i, i + 32);
-      const results = await Promise.all(batch.map((u) => probeHealth(u, 420)));
+      const results = await Promise.all(ips.slice(i, i + 32).map((u) => probeHealth(u, 420)));
       const found = results.find(Boolean);
       if (found) {
         serverUrl = found;
@@ -142,7 +175,14 @@ function connectSse() {
   const devId = encodeURIComponent(getDeviceId());
   const devName = encodeURIComponent(/Android/i.test(navigator.userAgent) ? 'M&M Mobile (Android)' : 'M&M Mobile');
   sse = new EventSource(`${serverUrl}/api/events?deviceId=${devId}&kind=mobile-leader&name=${devName}`);
-  sse.onmessage = () => {
+  sse.onmessage = (ev) => {
+    try {
+      const parsed = JSON.parse(ev.data || '{}');
+      if (parsed.type === 'device-disconnected' && parsed.deviceId === getDeviceId()) {
+        forceLogoutLocal('Desconectado pelo PC da Liderança.');
+        return;
+      }
+    } catch {}
     if (authToken) loadDashboard(true).catch(() => {});
   };
 }
@@ -158,11 +198,16 @@ async function loadDashboard(silent = false) {
     dashboard = await api('/api/dashboard');
     isOfflineMode = false;
     localStorage.setItem(STORAGE_CACHE_DASH, JSON.stringify(dashboard));
-    render();
-  } catch (err) {
+    // [CUIDADO]: Nunca re-renderiza enquanto o usuário está digitando ou com modal aberto (evita teclado fechar!)
+    if (!silent || (!modalMachineId && !isUserTyping())) {
+      render();
+    }
+  } catch {
     isOfflineMode = true;
-    render();
-    if (!silent) toast('Modo Offline: exibindo últimos dados salvos.');
+    if (!silent) {
+      render();
+      toast('Modo Offline: exibindo últimos dados salvos.');
+    }
   }
 }
 
@@ -214,18 +259,19 @@ function normalizeServerUrl(raw) {
 }
 
 function renderConnectScreen() {
-  appEl.innerHTML = `
+  modalRoot.innerHTML = '';
+  viewRoot.innerHTML = `
     <div class="shell">
       <div class="card" style="margin-top:24px; text-align:center;">
-        <img src="./icons/icon-192.png" alt="M&M" style="width:72px; height:72px; border-radius:16px; margin-bottom:10px;" />
+        <img src="./icons/icon-192.png" alt="M&M" style="width:76px; height:76px; border-radius:18px; margin-bottom:10px; border:1px solid var(--border-strong);" />
         <h2 style="margin:0 0 6px;">M&amp;M Mobile</h2>
-        <p style="margin:0 0 16px; color:var(--muted); font-size:14px;">
+        <p style="margin:0 0 18px; color:var(--muted); font-size:14px;">
           Digite o <b>Código</b> exibido no topo do MetalMaker do PC (funciona 100% offline na rede da fábrica).
         </p>
 
         <form id="conn-form" style="display:flex; flex-direction:column; gap:10px; text-align:left;">
           <label style="font-size:12px; color:var(--muted); font-weight:700;">CÓDIGO DA CENTRAL M&amp;M (OU IP)</label>
-          <input id="inp-url" class="input" type="text" value="${esc(serverUrl)}" placeholder="Ex: MM-1HFL-J2B" required style="text-transform:uppercase; font-family:ui-monospace,Consolas,monospace; font-weight:800;" />
+          <input id="inp-url" class="input" type="text" value="${esc(serverUrl)}" placeholder="Ex: MM-1HGE-0YZ" required style="text-transform:uppercase; font-family:ui-monospace,Consolas,monospace; font-weight:800;" />
           <button type="submit" class="btn btn--primary">Conectar ao PC</button>
           <button type="button" class="btn" id="btn-scan">Buscar Automático na Rede</button>
           <div id="scan-status" style="font-size:12px; color:var(--muted); text-align:center; min-height:16px;"></div>
@@ -257,22 +303,23 @@ function renderConnectScreen() {
       toast(`Encontrado: ${serverUrl}`);
       render();
     } else {
-      if (stEl) stEl.textContent = 'Não encontrado automaticamente. Digite o IP exibido no M&M do PC.';
+      if (stEl) stEl.textContent = 'Não encontrado automaticamente. Digite o Código exibido no M&M do PC.';
       toast('M&M não encontrado na varredura.');
     }
   });
 }
 
 function renderLoginScreen() {
-  appEl.innerHTML = `
+  modalRoot.innerHTML = '';
+  viewRoot.innerHTML = `
     <div class="shell">
       <div class="card" style="margin-top:18px;">
-        <div class="row" style="margin-bottom:12px;">
+        <div class="row" style="margin-bottom:14px;">
           <div>
             <div style="font-weight:800; font-size:18px;">Acesso da Liderança</div>
             <div style="font-size:12px; color:var(--muted);">${esc(serverUrl)}</div>
           </div>
-          <button class="btn btn--sm" id="btn-change-ip">Trocar IP</button>
+          <button class="btn btn--sm" id="btn-change-ip">Trocar Código</button>
         </div>
 
         <form id="login-form" style="display:flex; flex-direction:column; gap:10px;">
@@ -298,7 +345,10 @@ function renderLoginScreen() {
     try {
       const profileId = document.getElementById('sel-master').value;
       const pin = document.getElementById('inp-pin').value;
-      const res = await api('/api/auth/verify', { method: 'POST', body: JSON.stringify({ profileId, pin }) });
+      const res = await api('/api/auth/verify', {
+        method: 'POST',
+        body: JSON.stringify({ profileId, pin, deviceId: getDeviceId() }),
+      });
       authToken = res.token;
       sessionStorage.setItem(STORAGE_TOKEN_KEY, authToken);
       localStorage.setItem(STORAGE_TOKEN_KEY, authToken);
@@ -311,16 +361,17 @@ function renderLoginScreen() {
   });
 }
 
-function renderPopupModal() {
-  if (!modalMachineId || !dashboard) return '';
-  const m = dashboard.machines[modalMachineId];
-  if (!m) return '';
-  return `
+// [CUIDADO]: Modal renderizado em #modal-root isolado para o teclado nunca fechar durante SSE!
+function openPopupModal(machineId) {
+  modalMachineId = machineId;
+  const m = dashboard?.machines?.[machineId];
+  if (!m) return;
+  modalRoot.innerHTML = `
     <div class="modal-bg" id="modal-bg">
       <div class="modal">
         <div class="row" style="margin-bottom:12px;">
           <strong style="font-size:17px;">Enviar Pop-up para ${esc(m.name)}</strong>
-          <button class="btn btn--sm" id="btn-close-modal">Fechar</button>
+          <button type="button" class="btn btn--sm" id="btn-close-modal">Fechar</button>
         </div>
         <form id="modal-form" style="display:flex; flex-direction:column; gap:10px;">
           <select name="type" class="select">
@@ -334,6 +385,40 @@ function renderPopupModal() {
       </div>
     </div>
   `;
+
+  document.getElementById('btn-close-modal').addEventListener('click', () => {
+    modalMachineId = null;
+    modalRoot.innerHTML = '';
+    loadDashboard(true);
+  });
+  document.getElementById('modal-bg').addEventListener('click', (e) => {
+    if (e.target.id === 'modal-bg') {
+      modalMachineId = null;
+      modalRoot.innerHTML = '';
+      loadDashboard(true);
+    }
+  });
+  document.getElementById('modal-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      await api('/api/messages', {
+        method: 'POST',
+        body: JSON.stringify({
+          type: fd.get('type'),
+          title: fd.get('title'),
+          body: fd.get('body'),
+          targetMachines: [modalMachineId],
+        }),
+      });
+      modalMachineId = null;
+      modalRoot.innerHTML = '';
+      toast('Pop-up disparado ao vivo!');
+      loadDashboard(true);
+    } catch (err) {
+      toast(err.message || 'Erro ao enviar pop-up.');
+    }
+  });
 }
 
 function render() {
@@ -350,44 +435,66 @@ function render() {
   const devices = dashboard.devices || [];
   const profiles = dashboard.profiles || [];
   const audit = (dashboard.audit || []).slice(0, 40);
+  const onlineMachines = machines.filter((m) => m.liveState?.tabletOnline).length;
+  const totalParts = machines.reduce((acc, m) => acc + (Number(m.liveState?.cncPartCount) || 0), 0);
 
   let bodyHtml = '';
   if (activeTab === 'machines') {
-    bodyHtml = machines.map((m) => {
-      const st = m.liveState || {};
-      const online = Boolean(st.tabletOnline);
-      const cls = m.brand === 'Doosan' ? 'card--doosan' : 'card--haas';
-      return `
-        <article class="card ${cls}">
-          <div class="row">
-            <div>
-              <div style="font-size:11px; color:var(--muted); font-weight:700;">${esc(m.brand)} • ${m.totalTurrets} TORRES</div>
-              <div style="font-size:19px; font-weight:800;">${esc(m.name)}</div>
+    bodyHtml = `
+      <div class="kpi-strip">
+        <div class="kpi-box">
+          <div class="kpi-lbl">Tablets Online</div>
+          <div class="kpi-val">${onlineMachines} <span style="font-size:13px;color:var(--muted);">/ ${machines.length}</span></div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-lbl">Peças CNC (M30)</div>
+          <div class="kpi-val">${totalParts}</div>
+        </div>
+      </div>
+      ${machines.map((m) => {
+        const st = m.liveState || {};
+        const online = Boolean(st.tabletOnline);
+        const cls = m.brand === 'Doosan' ? 'card--doosan' : 'card--haas';
+        const occ = Number(st.occupiedTurrets) || 0;
+        const tot = Number(st.totalTurrets || m.totalTurrets) || 1;
+        const occPct = Math.min(100, Math.round((occ / tot) * 100));
+        return `
+          <article class="card ${cls}">
+            <div class="row">
+              <div style="display:flex; gap:10px; align-items:center;">
+                ${machineSvg(m.brand)}
+                <div>
+                  <div style="font-size:10.5px; color:var(--muted); font-weight:800;">${esc(m.brand)} • ${tot} TORRES</div>
+                  <div style="font-size:18px; font-weight:800;">${esc(m.name)}</div>
+                </div>
+              </div>
+              <span class="pill ${online ? 'pill--ok' : 'pill--off'}">${online ? 'ONLINE' : 'OFFLINE'}</span>
             </div>
-            <span class="pill ${online ? 'pill--ok' : 'pill--off'}">${online ? 'ONLINE' : 'OFFLINE'}</span>
-          </div>
 
-          <div class="clock-box">
-            <div>
-              <div style="font-size:10px; color:var(--muted); font-weight:700;">TEMPO ATIVO</div>
-              <div class="clock-val" data-clock="${esc(m.id)}">${formatHms(computeMachineActiveMs(m))}</div>
+            <div class="clock-box">
+              <div>
+                <div style="font-size:10px; color:var(--muted); font-weight:700;">TEMPO ATIVO</div>
+                <div class="clock-val" data-clock="${esc(m.id)}">${formatHms(computeMachineActiveMs(m))}</div>
+              </div>
+              <span class="pill ${st.activeSessionStartedAt ? 'pill--ok' : 'pill--off'}">${st.activeSessionStartedAt ? 'CONTANDO' : 'AGUARDANDO'}</span>
             </div>
-            <span class="pill ${st.activeSessionStartedAt ? 'pill--ok' : 'pill--off'}">${st.activeSessionStartedAt ? 'CONTANDO' : 'AGUARDANDO'}</span>
-          </div>
 
-          <div style="font-size:13px; color:var(--muted); margin-bottom:10px;">
-            Operador: <b style="color:#fff;">${esc(st.operator?.name || 'Nenhum')}</b> •
-            Ocupação: <b style="color:#fff;">${st.occupiedTurrets || 0}/${st.totalTurrets || m.totalTurrets}</b> •
-            Peças: <b style="color:#fff;">${st.cncPartCount || 0}</b>
-          </div>
+            <div class="occ-track"><div class="occ-fill" style="width:${occPct}%;"></div></div>
 
-          <div class="grid-2">
-            <button class="btn btn--primary btn--sm" data-popup="${esc(m.id)}">Enviar Pop-up</button>
-            <button class="btn btn--sm" data-m30="${esc(m.id)}">+1 M30</button>
-          </div>
-        </article>
-      `;
-    }).join('');
+            <div style="font-size:13px; color:var(--muted); margin-bottom:10px;">
+              Operador: <b style="color:#fff;">${esc(st.operator?.name || 'Nenhum')}</b> •
+              Ocupação: <b style="color:#fff;">${occ}/${tot}</b> •
+              Peças: <b style="color:#fff;">${st.cncPartCount || 0}</b>
+            </div>
+
+            <div class="grid-2">
+              <button class="btn btn--primary btn--sm" data-popup="${esc(m.id)}">Enviar Pop-up</button>
+              <button class="btn btn--sm" data-m30="${esc(m.id)}">+1 M30</button>
+            </div>
+          </article>
+        `;
+      }).join('')}
+    `;
   } else if (activeTab === 'devices') {
     bodyHtml = `
       <div class="card">
@@ -405,10 +512,13 @@ function render() {
             <strong>${esc(d.name)}</strong>
             <span class="pill ${d.online ? 'pill--ok' : 'pill--off'}">${d.online ? 'ONLINE' : 'OFFLINE'}</span>
           </div>
-          <div style="font-size:12px; color:var(--muted);">
+          <div style="font-size:12px; color:var(--muted); margin-bottom:10px;">
             IP: <b style="color:#fff;">${esc(d.ip)}</b> • ${esc(d.platform)}<br/>
             Usuário: <b style="color:#fff;">${esc(d.kind === 'tablet-cnc' ? d.operator : d.profileName)}</b> • Sinal há ${d.secondsAgo}s
           </div>
+          ${d.online && d.id !== getDeviceId() ? `
+            <button class="btn btn--danger btn--sm" style="width:100%;" data-dev-kick="${esc(d.id)}" data-dev-name="${esc(d.name)}">Desconectar Dispositivo</button>
+          ` : ''}
         </div>
       `).join('')}
     `;
@@ -447,35 +557,31 @@ function render() {
     `).join('');
   }
 
-  appEl.innerHTML = `
+  viewRoot.innerHTML = `
     <div class="shell">
       <header class="topbar">
         <div class="brand">
           <img src="./icons/icon-192.png" alt="M&M" />
           <div>
-            <div class="brand-t">M&amp;M MOBILE ${isOfflineMode ? '<span class="pill pill--warn">OFFLINE CACHE</span>' : ''}</div>
+            <div class="brand-t">M&amp;M MOBILE ${isOfflineMode ? '<span class="pill pill--warn">OFFLINE</span>' : '<span class="pill pill--ok">LIVE</span>'}</div>
             <div class="brand-s">${esc(serverUrl)}</div>
           </div>
         </div>
-        <button class="btn btn--sm" id="btn-logout">Sair</button>
+        <button class="btn btn--sm" id="btn-logout">Logoff</button>
       </header>
       ${bodyHtml}
     </div>
     <nav class="bnav">
-      <button class="bnav__btn ${activeTab === 'machines' ? 'bnav__btn--active' : ''}" data-tab="machines">Máquinas</button>
-      <button class="bnav__btn ${activeTab === 'devices' ? 'bnav__btn--active' : ''}" data-tab="devices">Dispositivos</button>
-      <button class="bnav__btn ${activeTab === 'profiles' ? 'bnav__btn--active' : ''}" data-tab="profiles">Perfis</button>
-      <button class="bnav__btn ${activeTab === 'audit' ? 'bnav__btn--active' : ''}" data-tab="audit">Auditoria</button>
+      <button class="bnav__btn ${activeTab === 'machines' ? 'bnav__btn--active' : ''}" data-tab="machines">${navSvg('machines')}<span>Máquinas</span></button>
+      <button class="bnav__btn ${activeTab === 'devices' ? 'bnav__btn--active' : ''}" data-tab="devices">${navSvg('devices')}<span>Dispositivos</span></button>
+      <button class="bnav__btn ${activeTab === 'profiles' ? 'bnav__btn--active' : ''}" data-tab="profiles">${navSvg('profiles')}<span>Perfis</span></button>
+      <button class="bnav__btn ${activeTab === 'audit' ? 'bnav__btn--active' : ''}" data-tab="audit">${navSvg('audit')}<span>Auditoria</span></button>
     </nav>
-    ${renderPopupModal()}
   `;
 
-  document.getElementById('btn-logout').addEventListener('click', () => {
-    authToken = '';
-    sessionStorage.removeItem(STORAGE_TOKEN_KEY);
-    localStorage.removeItem(STORAGE_TOKEN_KEY);
-    if (sse) sse.close();
-    render();
+  document.getElementById('btn-logout').addEventListener('click', async () => {
+    await api('/api/auth/logout', { method: 'POST' }).catch(() => {});
+    forceLogoutLocal('Logoff realizado.');
   });
 
   document.querySelectorAll('[data-tab]').forEach((b) => {
@@ -486,10 +592,7 @@ function render() {
   });
 
   document.querySelectorAll('[data-popup]').forEach((b) => {
-    b.addEventListener('click', () => {
-      modalMachineId = b.dataset.popup;
-      render();
-    });
+    b.addEventListener('click', () => openPopupModal(b.dataset.popup));
   });
 
   document.querySelectorAll('[data-m30]').forEach((b) => {
@@ -501,22 +604,12 @@ function render() {
   });
 
   document.getElementById('btn-ref-dev')?.addEventListener('click', () => loadDashboard());
-  document.getElementById('btn-close-modal')?.addEventListener('click', () => { modalMachineId = null; render(); });
-  document.getElementById('modal-form')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const fd = new FormData(e.target);
-    await api('/api/messages', {
-      method: 'POST',
-      body: JSON.stringify({
-        type: fd.get('type'),
-        title: fd.get('title'),
-        body: fd.get('body'),
-        targetMachines: [modalMachineId],
-      }),
+  document.querySelectorAll('[data-dev-kick]').forEach((b) => {
+    b.addEventListener('click', async () => {
+      await api(`/api/devices/${encodeURIComponent(b.dataset.devKick)}/disconnect`, { method: 'POST' });
+      toast(`${b.dataset.devName} desconectado!`);
+      loadDashboard(true);
     });
-    modalMachineId = null;
-    toast('Pop-up disparado ao vivo!');
-    loadDashboard(true);
   });
 
   document.getElementById('prof-form')?.addEventListener('submit', async (e) => {
@@ -553,7 +646,6 @@ function render() {
   if (authToken && serverUrl) {
     connectSse();
     await loadDashboard(true);
-  } else {
-    render();
   }
+  render();
 })();
